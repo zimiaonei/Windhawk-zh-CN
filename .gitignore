@@ -1,0 +1,10 @@
+/dist/
+/node_modules/
+/ui-test.png
+__pycache__/
+*.pyc
+*.zip
+*.bak
+*.tmp
+*.log
+.env*

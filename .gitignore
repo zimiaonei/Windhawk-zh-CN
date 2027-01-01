@@ -1,4 +1,8 @@
 /dist/
+/cache/
+/release/
+*.whl
+*.argosmodel
 /node_modules/
 /ui-test.png
 __pycache__/

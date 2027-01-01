@@ -1,13 +1,20 @@
-Windhawk 1.7.3 简体中文补充包 v1.0.0
+Windhawk 1.7.3 简体中文补充包 v1.0.1
 非官方扩展，仅适用于已校验的 Windows x64 版 Windhawk 1.7.3。
 
 安装
-1. 核对下载包的 SHA-256，完整解压 ZIP 到本地独立目录，保留其中的 runtime.zip 不要二次解压。
+1. 核对下载包的 SHA-256，完整解压 ZIP 到本地独立目录。新版不附带第三方二进制文件或模型。
 2. 保存编辑内容并退出 Windhawk。双击「安装汉化.cmd」，如安装目录需要管理员权限，可在检查文件来源后右键选择「以管理员身份运行」。
 3. 安装器会查找注册表和常见目录。如使用便携版，可把整个解压目录放在 windhawk.exe 所在的文件夹内，再运行脚本。
 4. 找不到安装目录、检测到多个副本时，在解压目录打开 PowerShell，按实际路径运行下面的命令。将 Install 换成 Status 可检查安装，Static 切换为人工汉化，Restore 还原原版。
    .\manage.ps1 -Action Install -WindhawkRoot "C:\Program Files\Windhawk"
 5. 启动 Windhawk，在设置中选择简体中文。若程序提示扩展已更改，保存内容后完整退出并重新启动。只在通过版本和文件校验时使用本包，遇到冲突请先检查原因。
+
+联网与缓存
+• 新装自动翻译需要从 www.python.org、files.pythonhosted.org 和 argos-net.com 下载 7 个固定版本的原始包，共约 125 MB。安装前请查看「开源组件说明.txt」。每个包都要通过大小和 SHA-256 校验。翻译在本机运行。
+• 「预下载依赖.cmd」可在有网时先准备个人缓存，无需管理员权限或预装 Python。同一 Windows 账户稍后可在解压目录通过 PowerShell 执行 .\manage.ps1 -Action Install -Offline 禁止下载。两步也可通过 -CachePath 指定同一缓存文件夹。
+• 缓存位于 %LOCALAPPDATA%\Windhawk-zh-CN\cache\v1.0.1。安装后可自行删除，不影响本地翻译。还原保留缓存，方便重装。请勿将缓存或安装好的运行库重新打包转发。
+• 依赖下载失败时，检查网络和下载源后重试。若某个已缓存文件校验失败，请先移走提示中的文件，再重新下载。完全不联网也可以直接运行「仅保留人工汉化.cmd」。
+• 已安装的完整 v1.0.0 引擎经校验后可离线复用。如要改用新引擎，先预下载依赖，再执行一键还原和安装汉化。
 
 如何使用
 1. 保持 Windhawk 语言为简体中文，先保存正在编辑的内容。关闭 Windhawk 管理窗口，再从托盘打开，查看顶部“自动翻译 · 开”。
@@ -35,4 +42,4 @@ Windhawk 1.7.3 简体中文补充包 v1.0.0
 • 安装汉化.cmd　重新装上完整汉化和自动翻译。
 Windhawk 升级可能覆盖这些改动。建议先还原再升级。安装器核对原版文件摘要，遇到其他版本或不认识的改动会停止，请勿把旧备份覆盖到新版。
 
-模型与运行库来源及许可见“开源组件说明.txt”和 runtime.zip 中的 notices、mtmodel、python 与 mtlib 目录。原始插件目录来自 https://mods.windhawk.net/catalogs/zh-CN.json 。
+来源及许可见「开源组件说明.txt」、dependencies.json 和安装后 wh-local-en-zh-1 下的 mtmodel、python、mtlib 目录。原始插件目录来自 https://mods.windhawk.net/catalogs/zh-CN.json 。

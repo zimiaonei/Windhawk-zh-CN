@@ -1,0 +1,44 @@
+[
+  {
+    "file": "python-3.14.11-embed-amd64.zip",
+    "url": "https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip",
+    "bytes": 12663205,
+    "sha256": "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964"
+  },
+  {
+    "file": "ctranslate2-4.9.5-cp314-cp314-win_amd64.whl",
+    "url": "https://files.pythonhosted.org/packages/38/cc/5cc2c606472b5c490c8b8908b74e5cb5b34f6206e1b09ff644ca957283e0/ctranslate2-4.9.5-cp314-cp314-win_amd64.whl",
+    "bytes": 24706666,
+    "sha256": "63a8dad7a02731170338c978d9ec622af2260926a3b5e7463caaaf5e91629ea6"
+  },
+  {
+    "file": "numpy-2.6.0-cp314-cp314-win_amd64.whl",
+    "url": "https://files.pythonhosted.org/packages/48/1d/aeee1f52708337ff427aefb5b69e9eb32f78c03cae4bfdaa6c3740fe0d0a/numpy-2.6.0-cp314-cp314-win_amd64.whl",
+    "bytes": 14277821,
+    "sha256": "5b527e3b2b601d6c9cd38ff18bdc06c8a78f22d79f2c691044d0e21302c57774"
+  },
+  {
+    "file": "sentencepiece-0.2.3-cp314-cp314-win_amd64.whl",
+    "url": "https://files.pythonhosted.org/packages/10/5f/54ded99266afba048f53d7cd0f6383178172415005dff5f298cb13786145/sentencepiece-0.2.3-cp314-cp314-win_amd64.whl",
+    "bytes": 1774639,
+    "sha256": "0d1235ccd36c3e8c2021355258b47866c694a55003a89f00701c513eac1aef06"
+  },
+  {
+    "file": "opencc_python_reimplemented-0.1.7-py2.py3-none-any.whl",
+    "url": "https://files.pythonhosted.org/packages/30/6b/055b7806f320cc8f2cdf23c5f70221c0dc1683fca9ffaf76dfc2ad4b91b6/opencc_python_reimplemented-0.1.7-py2.py3-none-any.whl",
+    "bytes": 481813,
+    "sha256": "41b3b92943c7bed291f448e9c7fad4b577c8c2eae30fcfe5a74edf8818493aa6"
+  },
+  {
+    "file": "pyyaml-6.0.5-cp314-cp314-win_amd64.whl",
+    "url": "https://files.pythonhosted.org/packages/f5/a6/6228daf3b34fcc1a168870ccb88caa62eebf29b526970da7ec22ed2571c7/pyyaml-6.0.5-cp314-cp314-win_amd64.whl",
+    "bytes": 158137,
+    "sha256": "141dbb7ddd9207ca020721adc8e4ab8ace1e05303a9c92d0d22f1a40201d30e1"
+  },
+  {
+    "file": "translate-en_zh-1_9.argosmodel",
+    "url": "https://argos-net.com/v1/translate-en_zh-1_9.argosmodel",
+    "bytes": 70743021,
+    "sha256": "433e7c4f034d87fbe2353161e05f18646d7999452f801a4e1f0378522b9850ab"
+  }
+]

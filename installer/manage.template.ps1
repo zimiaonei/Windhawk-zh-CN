@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory=$true)][ValidateSet('Install','Restore','Static','Status')][string]$Action,
-    [string]$WindhawkRoot
+    [Parameter(Mandatory=$true)][ValidateSet('Install','Restore','Static','Status','Prepare')][string]$Action,
+    [string]$WindhawkRoot,
+    [string]$CachePath,
+    [switch]$Offline
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -43,6 +45,24 @@ function Resolve-WindhawkExtension([string]$Root) {
     if($matchesFound.Count -ne 1){throw '未找到唯一的 Windhawk 安装目录。请使用 -WindhawkRoot 指定含 windhawk.exe 的文件夹，详见使用说明。'}
     return $matchesFound[0]
 }
+# DOWNLOAD_HELPERS
+function Get-Digest([string]$Path){
+    if(![IO.File]::Exists($Path)){return ''}
+    if(([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw "文件链接需要人工检查 $Path"}
+    $h=[Security.Cryptography.SHA256]::Create()
+    $stream=[IO.File]::OpenRead($Path)
+    try{return [BitConverter]::ToString($h.ComputeHash($stream)).Replace('-','')}finally{$stream.Dispose();$h.Dispose()}
+}
+function Confirm-LocalFile([string]$Path,[string[]]$Allowed){
+    if($Allowed -notcontains (Get-Digest $Path)){throw "文件与预期版本不符，已停止以保护原有改动。请检查 $Path"}
+}
+function Confirm-LocalDirectory([string]$Path) {
+    if([IO.Directory]::Exists($Path) -and ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw "目录是链接，未在其内执行安装或还原。$Path"}
+}
+if($Action -eq 'Prepare'){
+    try{$verified=@(Get-SourceFiles);Write-Host "已校验 $($verified.Count) 个上游包，可离线安装。";exit 0}
+    catch{Write-Host $_.Exception.Message -ForegroundColor Red;exit 1}
+}
 try{$base=Resolve-WindhawkExtension $WindhawkRoot}
 catch{Write-Host $_.Exception.Message -ForegroundColor Red;exit 1}
 Write-Host "Windhawk 扩展目录 $base"
@@ -55,8 +75,8 @@ $original=Join-Path $base 'dist\extension.js'
 $addition=Join-Path $base 'dist\extension.zh-local.js'
 $manifest=Join-Path $base 'package.json'
 $manifestCopy=Join-Path $base 'package.json.before-local-zh-1.7.3.bak'
-$zip=Join-Path $PSScriptRoot 'runtime.zip'
 $inventory=Join-Path $PSScriptRoot 'files.sha256'
+$legacy=Join-Path $PSScriptRoot 'legacy-v1.sha256'
 $oldHash='__STATIC__'
 $firstAuto='EA5D1640DD205E6863F211E54270A9AC01AFB9394FA64A3141B6B6BA508B0B7C'
 $newHash='__JS__'
@@ -66,16 +86,6 @@ $origManifest='FB9663B6CC3E46B85275453A31026ED4211C12D174C891066882475E33244A5D'
 $zhManifest='F932E185BEA207BA508629AFCC6CD5BA1D2AF7BF68069A592315D5C8737F63B0'
 $copyHash='6B75CE82D6FA5E3377E5BC65CCA813A999C57ECD411BDF7C6B7A50B4E0CD3CC2'
 $utf8=New-Object System.Text.UTF8Encoding($false)
-function Get-Digest([string]$Path){
-    if(![IO.File]::Exists($Path)){return ''}
-    if(([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw "文件链接需要人工检查 $Path"}
-    $h=[Security.Cryptography.SHA256]::Create()
-    $stream=[IO.File]::OpenRead($Path)
-    try{return [BitConverter]::ToString($h.ComputeHash($stream)).Replace('-','')}finally{$stream.Dispose();$h.Dispose()}
-}
-function Confirm-LocalFile([string]$Path,[string[]]$Allowed){
-    if($Allowed -notcontains (Get-Digest $Path)){throw "文件与预期版本不符，已停止以保护原有改动。请检查 $Path"}
-}
 function Write-LocalFile([string]$Path,[byte[]]$Body,[string]$Expected,[string[]]$Before){
     Confirm-LocalFile $Path $Before
     if((Get-Digest $Path) -eq $Expected){return}
@@ -94,15 +104,12 @@ function Write-LocalFile([string]$Path,[byte[]]$Body,[string]$Expected,[string[]
 function Remove-LocalFile([string]$Path,[string[]]$Allowed){
     if([IO.File]::Exists($Path)){Confirm-LocalFile $Path $Allowed;[IO.File]::Delete($Path)}
 }
-function Confirm-LocalDirectory([string]$Path) {
-    if([IO.Directory]::Exists($Path) -and ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw "目录是链接，未在其内执行安装或还原。$Path"}
-}
-function Test-Runtime([string]$Location,[switch]$RemoveFiles) {
+function Test-Runtime([string]$Location,[switch]$RemoveFiles,[string]$List=$inventory) {
     $dirs=New-Object 'System.Collections.Generic.HashSet[string]'
     Confirm-LocalDirectory $Location
     $expectedRoot=[IO.Path]::GetFullPath($Location)+'\'
     $keep=$false
-    foreach($row in [IO.File]::ReadAllLines($inventory)){
+    foreach($row in [IO.File]::ReadAllLines($List)){
         $rel=$row.Substring(65).Replace('/','\')
         $f=[IO.Path]::GetFullPath([IO.Path]::Combine($Location,$rel))
         if(!$f.StartsWith($expectedRoot,[StringComparison]::OrdinalIgnoreCase)){throw '目录校验未通过。'}
@@ -130,6 +137,11 @@ function Test-Runtime([string]$Location,[switch]$RemoveFiles) {
 try{
     foreach($dir in @($base,$view,(Join-Path $base 'dist'),$engine)){Confirm-LocalDirectory $dir}
     Confirm-LocalFile $inventory @('__LIST__')
+    Confirm-LocalFile $legacy @('__LEGACY__')
+    if([IO.File]::Exists((Join-Path $engine 'python\python312.zip')) -or [IO.File]::Exists((Join-Path $engine 'python\python312.dll'))){
+        $inventory=$legacy
+        Write-Host '检测到 v1.0.0 本地引擎，将按旧版清单验证，完整时直接复用。'
+    }
     Confirm-LocalFile $original @('46A52A698DB47D04CB134C7DCA57A42A294BED614BB1C8323862219532C29563')
     Confirm-LocalFile (Join-Path $view 'main.00022388fd0b5324.js') @('A772F98F408CC230E29D6DBEBFADFFAC92310FE4D7220752262C09D6776DBA2D')
     Confirm-LocalFile $index @($origIndex,$zhIndex)
@@ -175,35 +187,33 @@ try{
         $wanted=$newHash
         if($Action -eq 'Static'){$src=Join-Path $PSScriptRoot 'offline-v1.js.bak';$wanted=$oldHash}
         Confirm-LocalFile $src @($wanted)
-        Write-LocalFile $backup ($utf8.GetBytes($html)) $origIndex @('',$origIndex)
+        if($Action -eq 'Static'){Write-LocalFile $backup ($utf8.GetBytes($html)) $origIndex @('',$origIndex)}
     }
     if($Action -eq 'Install'){
         $entry=[IO.File]::ReadAllText($original)
         $entry=$entry.Replace('data-content="panel"','data-content="panel" data-zh-mt="1"')
         $entry=$entry.Replace('this._panel.webview.onDidReceiveMessage((e=>this._handleMessage(e)),null,this._disposables)','this._panel.webview.onDidReceiveMessage((e=>{if(e&&e.command==="windhawkLocalTranslate"){try{return require("../wh-local-en-zh-1/mt-bridge.cjs").handle(this._panel.webview,e)}catch{return this._panel.webview.postMessage({type:"reply",command:e.command,messageId:e.messageId,data:{translations:[],unavailable:true}})}}return this._handleMessage(e)}),null,this._disposables)')
         if(![IO.Directory]::Exists($engine)){
-            Confirm-LocalFile $zip @('__ZIP__')
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $packages=@(Get-SourceFiles)
             $tmp=Join-Path $base ('wh-zh-stage-'+[Guid]::NewGuid().ToString('N'))
-            [IO.Compression.ZipFile]::ExtractToDirectory($zip,$tmp)
-            Test-Runtime $tmp
-            [IO.Directory]::Move($tmp,$engine)
+            [void][IO.Directory]::CreateDirectory($tmp)
+            try{
+                Expand-SourceFiles $packages $tmp
+                Test-Runtime $tmp
+                [IO.Directory]::Move($tmp,$engine)
+            }finally{
+                if([IO.Directory]::Exists($tmp)){Test-Runtime $tmp -RemoveFiles}
+            }
         }
         $worker=Join-Path $engine 'worker.py'
         $previousWorker=@('1F2BB359CF62F7C8B3E33EF1EDC2C0E147CF4D5CB32076425F27D1FEE172D641','E4D7894769E85016F34A7F29839C81823415F2215FE83E790352D5C12670834E')
         if($previousWorker -contains (Get-Digest $worker)){
-            Confirm-LocalFile $zip @('__ZIP__')
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-            $archive=[IO.Compression.ZipFile]::OpenRead($zip)
-            try{
-                $stream=$archive.GetEntry('worker.py').Open()
-                $body=New-Object IO.MemoryStream
-                try{$stream.CopyTo($body);$payload=$body.ToArray()}finally{$stream.Dispose();$body.Dispose()}
-            }finally{$archive.Dispose()}
+            $payload=[IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'worker.py'))
             $wantedWorker=([IO.File]::ReadAllLines($inventory) | Where-Object { $_.EndsWith(' worker.py') }).Substring(0,64)
             Write-LocalFile $worker $payload $wantedWorker @($previousWorker)
         }
         Test-Runtime $engine
+        Write-LocalFile $backup ($utf8.GetBytes($html)) $origIndex @('',$origIndex)
         Write-LocalFile $manifestCopy ($utf8.GetBytes($pkg)) $origManifest @('',$origManifest)
         Write-LocalFile $addition ($utf8.GetBytes($entry)) $copyHash @('',$copyHash)
         Write-LocalFile $scriptFile ([IO.File]::ReadAllBytes($src)) $wanted @('',$oldHash,$firstAuto,$newHash)

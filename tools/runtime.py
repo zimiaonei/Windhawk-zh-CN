@@ -1,55 +1,64 @@
-"""Validate the pinned binary dependencies and package the two editable sources."""
-from hashlib import sha256
-from pathlib import Path
-import shutil
-import sys
-import zipfile
+"""Recompute the allowlist offline from verified upstream archives, never copy binaries."""
+import argparse
+import hashlib
+import json
+import re
+from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
+from zipfile import ZipFile
 
-ROOT = Path(__file__).resolve().parents[1]
-BASE_SHA = "9B37A55DAC4782BD7566C093AAA610FEA8C11E22A9E9D60D8B5BAB85CAE04EBC"
-
-
-def digest(file):
-    value = sha256()
-    with file.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            value.update(chunk)
-    return value.hexdigest().upper()
+ROOT = Path(__file__).resolve().parents[1] / 'runtime'
 
 
-def pack(src):
-    if digest(src) != BASE_SHA:
-        raise ValueError("Expected runtime.zip extracted from the v1.0.0 release")
-    dst = ROOT / "dist" / "runtime.zip"
-    data = ROOT / "runtime"
-    inventory = {}
-    for line in (data / "files.sha256").read_text("utf-8").splitlines():
-        checksum, name = line.split(" ", 1)
-        inventory[name] = checksum
-    bridge = (data / "mt-bridge.cjs").read_text("utf-8").removesuffix("\n") + "\r\n"
-    local = {"worker.py": (data / "worker.py").read_text("utf-8").encode(),
-             "mt-bridge.cjs": bridge.encode()}
-    with zipfile.ZipFile(src) as original:
-        if original.namelist() != list(inventory):
-            raise ValueError("Unexpected runtime content")
-        for name, checksum in inventory.items():
-            if sha256(original.read(name)).hexdigest().upper() != checksum:
-                raise ValueError(name)
-        if all(original.read(name) == content for name, content in local.items()):
-            if src.resolve() != dst.resolve():
-                shutil.copyfile(src, dst)
-        else:
-            if src.resolve() == dst.resolve():
-                raise ValueError("Keep the base runtime outside dist/")
-            with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as out:
-                for name in inventory:
-                    content = local[name] if name in local else original.read(name)
-                    inventory[name] = sha256(content).hexdigest().upper()
-                    out.writestr(name, content)
-    content = "".join(f"{h} {name}\r\n" for name, h in inventory.items())
-    (dst.parent / "files.sha256").write_bytes(content.encode("utf-8"))
-    print("Verified runtime files", len(inventory))
+def inventory(cache):
+    rows = {}
+    specs = json.loads((ROOT / 'dependencies.json').read_text('utf8'))
+    for spec in specs:
+        url = urlsplit(spec['url'])
+        fn = spec['file']
+        if (url.scheme != 'https' or url.hostname not in {'www.python.org', 'files.pythonhosted.org', 'argos-net.com'}
+                or url.path.split('/')[-1] != fn or not re.fullmatch(r'[\w.-]+', fn)):
+            raise ValueError('unexpected source')
+        src = cache / fn
+        if src.stat().st_size != spec['bytes'] or hashlib.sha256(src.read_bytes()).hexdigest() != spec['sha256']:
+            raise ValueError('integrity check failed: ' + fn)
+        with ZipFile(src) as z:
+            for item in z.infolist():
+                if item.is_dir():
+                    continue
+                path = PurePosixPath(item.filename)
+                if path.is_absolute() or '..' in path.parts or not re.fullmatch(r'[a-zA-Z0-9_./+ -]+', item.filename):
+                    raise ValueError(path)
+                if fn.endswith('.whl'):
+                    if path.name.lower() == 'cudnn64_9.dll':
+                        continue
+                    if 'licenses' not in path.parts and {'test','tests'}.intersection(path.parts):
+                        continue
+                    output = 'mtlib' / path
+                elif fn.endswith('.argosmodel'):
+                    name = path.relative_to('translate-en_zh-1_9')
+                    if name.parts[0] == 'stanza':
+                        continue
+                    output = 'mtmodel' / name
+                else:
+                    output = 'python' / path
+                name = output.as_posix()
+                if name.casefold() in rows:
+                    raise ValueError('duplicate: ' + name)
+                checksum = hashlib.sha256(z.read(item)).hexdigest().upper()
+                rows[name.casefold()] = checksum + ' ' + name + '\n'
+    return ''.join(rows[k] for k in sorted(rows)).encode('ascii')
 
 
-if __name__ == "__main__":
-    pack(Path(sys.argv[1]))
+if __name__ == '__main__':
+    cmd = argparse.ArgumentParser(description=__doc__)
+    cmd.add_argument('cache', type=Path)
+    cmd.add_argument('--write', action='store_true')
+    args = cmd.parse_args()
+    result = inventory(args.cache)
+    expected = ROOT / 'files.sha256'
+    if args.write:
+        expected.write_bytes(result)
+    elif result != expected.read_bytes():
+        raise SystemExit('Inventory mismatch')
+    print('Verified upstream files:', len(result.splitlines()))

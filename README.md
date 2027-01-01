@@ -2,20 +2,21 @@
 
 给 **Windows x64 版 Windhawk 1.7.3** 的插件目录和设置页补充中文。内置 1,157 条插件名称与简介，遇到未收录的英文时，按需在本机翻译。可一键切换中英对照。
 
-**[下载 v1.0.0 离线安装包](https://github.com/zimiaonei/Windhawk-zh-CN/releases/tag/v1.0.0)** · [安装与还原说明](docs/usage.txt) · [第三方组件](THIRD_PARTY.md)
+**[下载 v1.0.1 安装包](https://github.com/zimiaonei/Windhawk-zh-CN/releases/download/v1.0.1/Windhawk-zh-CN-v1.0.1-win-x64.zip)** · [版本与校验值](https://github.com/zimiaonei/Windhawk-zh-CN/releases/tag/v1.0.1) · [安装与还原](docs/usage.txt) · [第三方运行库核查](THIRD_PARTY.md)
 
-这是非官方补充包。请先安装 Windhawk，下载 Release 附件中的 `Windhawk-zh-CN-v1.0.0-win-x64.zip`。GitHub 自动生成的 Source code 压缩包不含模型和运行时。
+这是非官方补充包。**首次全新安装自动翻译需下载约 125 MB，安装后翻译可离线使用。** 只使用人工词典无需联网。v1.0.0 附件已撤下，已装用户可以继续使用，新安装器能离线识别和还原完整的旧版引擎。
 
 ## 安装
 
-1. 保存编辑内容，退出 Windhawk。完整解压下载包，保留里面的 `runtime.zip`。
-2. 双击 `安装汉化.cmd`。安装器自动查找安装目录，在写入前校验原文件并保留备份。便携版或多副本请参阅[路径指定方法](docs/usage.txt)。
+1. 保存编辑内容，退出 Windhawk。下载并完整解压上方安装包。GitHub 自动生成的 Source code 供开发者构建使用。
+2. 双击 `安装汉化.cmd`。安装器自动查找安装目录，先核验版本，再从 Python.org、PyPI 文件服务、Argos 获取缺失依赖。每个下载包和安装文件均校验 SHA-256。便携版和多副本可[指定目录](docs/usage.txt)。
 3. 启动 Windhawk，选择简体中文。顶部出现 **自动翻译 · 开** 即已加载。首次显示的翻译自检会在约 35 秒后收起，也可手动关闭。
 
 | 操作 | 效果 |
 | --- | --- |
 | 中英对照 | 同时显示中文和英文，便于核实开关含义 |
 | 关闭自动翻译 | 保留插件自带中文和人工词典，随时可再开启 |
+| `预下载依赖.cmd` | 提前准备个人缓存，不修改 Windhawk。稍后可断网安装 |
 | `检查安装.cmd` | 核对界面、备份、模型和运行时文件 |
 | `仅保留人工汉化.cmd` | 切换到静态词典，移除离线翻译引擎 |
 | `一键还原.cmd` | 恢复原始界面和扩展清单，清理本包文件 |
@@ -35,15 +36,24 @@
 - 本机 CPU 运行翻译模型，无需翻译密钥。Windhawk 自身的在线目录和更新功能仍按原设置联网。
 - 只在管理扩展目录内增加翻译文件、修改 `webview/index.html` 和 `package.json`，通过原版扩展入口的本地副本处理翻译请求。保留原版 `dist/extension.js`，不改 Windhawk 的 EXE、原有 DLL、插件代码和配置。
 
+## 安装时的联网范围
+
+公开附件不附带第三方运行库或权重。[7 个原始下载包](runtime/dependencies.json) 共 124,805,302 字节。依赖缓存位于 `%LOCALAPPDATA%\Windhawk-zh-CN\cache\v1.0.1`，可以在安装后清理。还原操作保留缓存。请勿将缓存作为本项目附件转发。
+
+若需完全离线安装，可在同一账户下提前运行 `预下载依赖.cmd`，再于安装包目录运行 `.\manage.ps1 -Action Install -Offline`。缺少依赖或校验失败时安装会停止，已有的界面入口保持不变。
+
 ## 构建与验证
 
 源码在 `src/` 和 `runtime/`，词典在 `data/`。使用 Node.js 18 或更高版本执行 `node build.cjs --ui-only` 可生成两份界面脚本。
 
-完整构建还需要 Python 3.10 或更高版本，以及从 v1.0.0 离线安装包解出的 `runtime.zip`。模型和二进制依赖在 Release 中保存。构建会验证原压缩包的 SHA-256 及 628 个条目，然后打包工作区的翻译引擎源码。请将原压缩包放在 `dist/` 以外。
+在干净的检出目录执行以下命令。第一步只用 Node.js 构建脚本和词典。第二步联网准备测试缓存，第三步用 Python 3.10+ 从缓存独立核对 614 项安装清单。最后两步分别执行隔离测试、按白名单封装纯文本附件。
 
 ```powershell
-node build.cjs .\runtime.zip
-.\tests\cycle.ps1 -WindhawkRoot "C:\Program Files\Windhawk"
+node build.cjs
+.\dist\manage.ps1 -Action Prepare -CachePath .\cache
+python -I -B tools/runtime.py .\cache
+.\tests\cycle.ps1 -WindhawkRoot "C:\Program Files\Windhawk" -CachePath .\cache -Offline
+python -I -B tools/release.py .\release
 ```
 
 产物位于 `dist/`。安装回归测试只读取指定安装中的原文件或备份，所有安装和还原操作都在临时副本内完成。

@@ -7,6 +7,12 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 LABEL = 'Windhawk-zh-CN-v1.0.1-win-x64'
+BETA_LABEL = 'Windhawk-zh-CN-v1.1.0-beta.1-win-x64'
+BETA_ALLOWED = {
+    'install.cmd', 'restore.cmd', 'manage.ps1', 'worker.py', 'preload.py',
+    'windhawk-zh-local.wh.cpp', 'panel.js', 'mods.json', '使用说明.txt', '开源组件说明.txt',
+    'files.sha256', 'dependencies.json',
+}
 ALLOWED = {
     '安装汉化.cmd', '仅保留人工汉化.cmd', '检查安装.cmd', '一键还原.cmd', '预下载依赖.cmd',
     '使用说明.txt', '开源组件说明.txt', 'manage.ps1', 'worker.py', 'mt-bridge.cjs',
@@ -14,27 +20,34 @@ ALLOWED = {
 }
 
 
-def release(output):
-    dist = ROOT / 'dist'
+def release(output, beta=False):
+    dist = ROOT / ('dist-beta' if beta else 'dist')
+    label, allowed = (BETA_LABEL, BETA_ALLOWED) if beta else (LABEL, ALLOWED)
     entries = {p.name for p in dist.iterdir()}
-    if entries != ALLOWED or dist.is_symlink():
-        raise SystemExit('Unexpected dist layout: ' + str(sorted(entries ^ ALLOWED)))
+    if entries != allowed or dist.is_symlink():
+        raise SystemExit('Unexpected dist layout: ' + str(sorted(entries ^ allowed)))
     files = {}
-    for name in sorted(ALLOWED):
+    for name in sorted(allowed):
         path = dist / name
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 1_000_000:
             raise SystemExit('Unexpected file: ' + name)
         raw = path.read_bytes()
         if not raw or '\0' in raw.decode('utf-8-sig') or raw.startswith((b'PK', b'MZ')):
             raise SystemExit('Expected plain text: ' + name)
-        files[LABEL + '/' + name] = raw
+        files[label + '/' + name] = raw
+    if beta:
+        manager = files[label+'/manage.ps1'].decode('utf-8-sig')
+        for filename in ('worker.py','preload.py','panel.js','mods.json','windhawk-zh-local.wh.cpp',
+                         'dependencies.json','files.sha256'):
+            if hashlib.sha256(files[label+'/'+filename]).hexdigest().upper() not in manager:
+                raise SystemExit('Rebuild dist-beta/ before packaging: ' + filename)
     items = json.loads((dist / 'dependencies.json').read_text('utf8'))
     if len(items) != 7 or 'cudnn64_9.dll' in (dist / 'files.sha256').read_text('ascii').lower():
         raise SystemExit('Review the dependency list')
     if output.resolve().is_relative_to(dist.resolve()):
         raise SystemExit('Choose an output directory outside dist/')
     output.mkdir(parents=True, exist_ok=True)
-    target = output / (LABEL + '.zip')
+    target = output / (label + '.zip')
     with ZipFile(target, 'w') as archive:
         for name, data in files.items():
             archive.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED, compresslevel=9)
@@ -49,4 +62,6 @@ def release(output):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
-    release(parser.parse_args().output)
+    parser.add_argument('--beta', action='store_true', help='Package the Windhawk 2.0 beta extension')
+    args = parser.parse_args()
+    release(args.output, args.beta)

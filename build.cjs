@@ -43,6 +43,7 @@ write('dependencies.json', read('runtime/dependencies.json'));
 write('legacy-v1.sha256', read('runtime/legacy-v1.sha256').replace(/\n/g, '\r\n'));
 assert.equal(sha('legacy-v1.sha256'), '3EE160EA757282B337361BADF2A07820E4466B877DC35DA93F9BD4CE82E54152');
 const owned = ['mt-bridge.cjs','worker.py'].map(f => sha(f) + ' ' + f + '\n').join('');
+write('legacy-v1.sha256', owned.replace(/\n/g,'\r\n')+read('runtime/legacy-v1.sha256').split('\n').slice(2).join('\r\n'));
 write('files.sha256', owned + read('runtime/files.sha256'));
 const vars = {
   STATIC: sha('offline-v1.js.bak'),

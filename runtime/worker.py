@@ -1,13 +1,21 @@
 """Windhawk offline en→zh worker. Local JSON lines over standard I/O only."""
 import json
+import os
 import re
 import sys
+import time
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 
+try:
+    import sqlite3
+except ImportError:  # A stripped-down runtime can still run the translator.
+    sqlite3 = None
+
 ROOT = Path(__file__).resolve().parent
 MODEL = ROOT / "mtmodel"
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "mtlib"))
 
 
@@ -307,17 +315,197 @@ def translate(lines):
     return result
 
 
-def main():
-    for raw in sys.stdin.buffer:
-        response = []
+CACHE_LIMIT = 100_000
+# The UI already excludes editable fields. Reject sensitive-looking text again
+# on both sides of the worker, including manual import, before any SQLite I/O.
+PRIVATE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]"
+    r"|\\|[a-z]:/|(?:^|[\s'\"(=])(?:\.\.?|~)?/[\w.~-]"
+    r"|(?:^|[^\w])[\w.-]+/(?:[\w.-]+/|[\w.-]+\.[\w]+)"
+    r"|%[a-z][\w]*%/|://|(?:mailto|file|data|tel):|www\."
+    r"|[\w.+-]+@[\w.-]+|\b[\w-]+\.(?:com|net|org|io|co|cn|dev|edu|gov|app|me|info)\b"
+    r"|(?<!\d)(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?!\d)"
+    r"|password|passwd|passphrase|pwd\b|bearer\b|cookie\b|authorization\b|credential"
+    r"|(?:api|access|private|secret|client|session|auth|refresh|oauth)[\s_.-]*(?:key|token|secret|id)"
+    r"|\b(?:secret|token)\b|密码|口令|密钥|秘钥|私钥|令牌|凭据|验证码"
+    r"|(?:sk[-_]|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AIza|AKIA|eyJ)[a-z0-9._-]{6,}"
+    r"|[a-f0-9]{24,}|[a-z0-9_+=/-]{40,}"
+    r"|(?<!\d)(?:\+?\d[ -]?){11,19}(?!\d)", re.I)
+
+
+def safe_text(value, limit=2048):
+    return (isinstance(value, str) and 0 < len(value) <= limit
+            and bool(value.strip()) and not PRIVATE.search(value))
+
+
+def open_store():
+    """Only the explicit per-user location may be used for persistence."""
+    if sqlite3 is None:
+        return None, False
+    base = os.environ.get("LOCALAPPDATA")
+    file = None
+    if base and Path(base).is_absolute() and not base.startswith(("\\\\", "//")):
+        file = Path(base) / "Windhawk-zh-CN" / "translations-v2.sqlite3"
+    for target in (file, ":memory:"):
+        if target is None:
+            continue
+        db = None
         try:
-            lines = json.loads(raw)
-            if isinstance(lines, list) and 1 <= len(lines) <= 8:
-                response = [""] * len(lines)
-                response = translate(lines)
-        except Exception:
-            pass
-        print(json.dumps(response, ensure_ascii=True, separators=(",", ":")), flush=True)
+            if target == file:
+                if file.is_symlink() or file.parent.is_symlink():
+                    continue
+                file.parent.mkdir(parents=True, exist_ok=True)
+            db = sqlite3.connect(target, timeout=0.6)
+            db.executescript("""
+                PRAGMA trusted_schema = OFF;
+                PRAGMA temp_store = MEMORY;
+                PRAGMA secure_delete = ON;
+                CREATE TABLE IF NOT EXISTS cache(
+                    source TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);
+                CREATE INDEX IF NOT EXISTS cache_age ON cache(updated);
+                CREATE TABLE IF NOT EXISTS corrections(
+                    source TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL);
+            """)
+            return db, target == file
+        except (OSError, ValueError, sqlite3.Error):
+            if db is not None:
+                db.close()
+    return None, False
+
+
+def lookup(db, source):
+    if db is None:
+        return ""
+    row = db.execute("""
+        SELECT COALESCE((SELECT value FROM corrections WHERE source=?),
+                        (SELECT value FROM cache WHERE source=?))
+    """, (source, source)).fetchone()
+    return row[0] if row and safe_text(row[0]) else ""
+
+
+def remember(db, pairs):
+    # Separate tables prevent pretranslation from editing a user's dictionary.
+    with db:
+        db.executemany("""
+            INSERT OR IGNORE INTO cache(source, value, updated)
+            SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM corrections WHERE source=?)
+        """, ((s, v, time.time_ns(), s) for s, v in pairs))
+        extra = db.execute("SELECT count(*) FROM cache").fetchone()[0] - CACHE_LIMIT
+        if extra > 0:
+            db.execute("""DELETE FROM cache WHERE rowid IN
+                        (SELECT rowid FROM cache ORDER BY updated, rowid LIMIT ?)""", (extra,))
+
+
+def resolve(db, lines, generate):
+    sources = [s if safe_text(s, 640 if generate else 2048) else "" for s in lines]
+    answers = {}
+    for text in dict.fromkeys(sources):
+        if text:
+            try:
+                answers[text] = lookup(db, text)
+            except sqlite3.Error:
+                answers[text] = ""
+    missing = [s for s, val in answers.items() if not val]
+    if generate and missing:
+        generated = [(s, v) for s, v in zip(missing, translate(missing)) if safe_text(v)]
+        answers.update(generated)
+        if db is not None and generated:
+            try:
+                remember(db, generated)
+                # A second window may have corrected a row during inference.
+                for s, v in generated:
+                    answers[s] = lookup(db, s) or v
+            except sqlite3.Error:
+                pass  # A lock or a full disk must not discard good translations.
+    return [answers.get(s, "") for s in sources]
+
+
+def manage(db, persistent, request):
+    op = request.get("op")
+    if db is None:
+        return {"ok": False, "persistent": False}
+    result = {"ok": True, "persistent": persistent}
+    if op in ("correct", "import"):
+        entries = ([[request.get("source"), request.get("value")]]
+                   if op == "correct" else request.get("entries"))
+        if not isinstance(entries, list) or not all(
+                isinstance(pair, list) and len(pair) == 2 and safe_text(pair[0]) and
+                (safe_text(pair[1]) or (op == "correct" and pair[1] == "")) for pair in entries):
+            result.update(ok=False, error="invalid-entry")
+        else:
+            with db:
+                if op == "correct" and entries[0][1] == "":
+                    db.execute("DELETE FROM corrections WHERE source=?", (entries[0][0],))
+                else:
+                    db.executemany("""
+                        INSERT INTO corrections(source, value, updated) VALUES (?, ?, ?)
+                        ON CONFLICT(source) DO UPDATE SET value=excluded.value, updated=excluded.updated
+                    """, ((s, v, time.time_ns()) for s, v in entries))
+            if op == "import":
+                result["imported"] = len(entries)
+    elif op == "clear":
+        with db:
+            db.execute("DELETE FROM cache")
+    elif op == "export":
+        result["entries"] = [[s, v] for s, v in db.execute(
+            "SELECT source, value FROM corrections ORDER BY source") if safe_text(s) and safe_text(v)]
+    elif op != "stats":
+        return {"ok": False, "error": "unknown-op"}
+    result["cached"], result["corrected"] = db.execute(
+        "SELECT (SELECT count(*) FROM cache), (SELECT count(*) FROM corrections)").fetchone()
+    return result
+
+
+def dispatch(db, persistent, request):
+    if isinstance(request, list):
+        if not 1 <= len(request) <= 8:
+            return []
+        return resolve(db, request, True)
+    if not isinstance(request, dict):
+        return []
+    op = request.get("op")
+    if op == "preload":
+        import preload
+        return preload.control(request.get("action"))
+    if op == "options":
+        import preload
+        return {"ok": True, "labels": preload.option_labels(request.get("mod"))}
+    if op == "health":
+        # Local, aggregate counters only. No strings from the webview are stored.
+        if persistent:
+            keys = ("button", "cards", "titles", "summaries", "settings", "readme",
+                    "translated", "machine", "pending", "windowWidth", "overflow")
+            counts = {k: v for k in keys if type(v := request.get(k)) is int and 0 <= v <= 100000}
+            counts.update(time=int(time.time()), persistent=True)
+            target = Path(os.environ["LOCALAPPDATA"]) / "Windhawk-zh-CN" / "ui-status.json"
+            target.write_text(json.dumps(counts), encoding="ascii")
+        return {"ok": True, "persistent": persistent}
+    if op in ("translate", "lookup"):
+        lines = request.get("texts")
+        if not isinstance(lines, list) or not 1 <= len(lines) <= 8:
+            return {"ok": False, "translations": []}
+        return {"ok": True, "translations": resolve(db, lines, op == "translate")}
+    return manage(db, persistent, request)
+
+
+def main():
+    db, persistent = open_store()
+    try:
+        for raw in sys.stdin.buffer:
+            response = []
+            try:
+                request = json.loads(raw)
+                if isinstance(request, dict):
+                    response = {"ok": False, "error": "unavailable"}
+                elif isinstance(request, list) and 1 <= len(request) <= 8:
+                    response = [""] * len(request)
+                response = dispatch(db, persistent, request)
+            except Exception:
+                pass  # Never echo request contents, file paths, or stack traces.
+            print(json.dumps(response, ensure_ascii=True, separators=(",", ":")), flush=True)
+    finally:
+        if db is not None:
+            db.close()
 
 
 if __name__ == "__main__":

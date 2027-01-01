@@ -78,8 +78,22 @@ $manifestCopy=Join-Path $base 'package.json.before-local-zh-1.7.3.bak'
 $inventory=Join-Path $PSScriptRoot 'files.sha256'
 $legacy=Join-Path $PSScriptRoot 'legacy-v1.sha256'
 $oldHash='__STATIC__'
-$firstAuto='EA5D1640DD205E6863F211E54270A9AC01AFB9394FA64A3141B6B6BA508B0B7C'
 $newHash='__JS__'
+$autoHashes=@(
+    $newHash
+    'EA5D1640DD205E6863F211E54270A9AC01AFB9394FA64A3141B6B6BA508B0B7C'
+    '14A484CFE2276DE188EB4741A635108D16454BA5EDFA236E38C1692475CAAC26'
+)
+# Only our two scripts may differ from a verified runtime inventory on upgrade.
+# Both v1.0.0 and v1.0.1 used the same scripts with different Python distributions.
+$previousRuntime=@{
+    'mt-bridge.cjs'=@('40DDE3F8C12B76CB49349253FB5085E4417EC1A4270DB0B42F8A007A112A0A19')
+    'worker.py'=@(
+        '1A814FFCD1FFFA9BF923E537ACF3D28DB339950451081DCC29995E20C2D9C4CE'
+        '1F2BB359CF62F7C8B3E33EF1EDC2C0E147CF4D5CB32076425F27D1FEE172D641'
+        'E4D7894769E85016F34A7F29839C81823415F2215FE83E790352D5C12670834E'
+    )
+}
 $origIndex='C0020888674A2B7BEB2F4079B31B27206492F49A69456FC6EE98893646A7CDEA'
 $zhIndex='91F29A7527F59BEAA14DCC907339E0CFDBA2955284313ABF125A77E9EA409A34'
 $origManifest='FB9663B6CC3E46B85275453A31026ED4211C12D174C891066882475E33244A5D'
@@ -104,7 +118,18 @@ function Write-LocalFile([string]$Path,[byte[]]$Body,[string]$Expected,[string[]
 function Remove-LocalFile([string]$Path,[string[]]$Allowed){
     if([IO.File]::Exists($Path)){Confirm-LocalFile $Path $Allowed;[IO.File]::Delete($Path)}
 }
-function Test-Runtime([string]$Location,[switch]$RemoveFiles,[string]$List=$inventory) {
+function Get-ScriptTargets([string]$List) {
+    $targets=@{}
+    foreach($row in [IO.File]::ReadAllLines($List)){
+        $name=$row.Substring(65)
+        if(!$previousRuntime.ContainsKey($name)){continue}
+        if($targets.ContainsKey($name)){throw "运行时清单存在重复条目 $name"}
+        $targets[$name]=$row.Substring(0,64)
+    }
+    if($targets.Count -ne $previousRuntime.Count){throw '运行时清单缺少翻译脚本。'}
+    return $targets
+}
+function Test-Runtime([string]$Location,[switch]$RemoveFiles,[switch]$AllowPrevious,[string]$List=$inventory) {
     $dirs=New-Object 'System.Collections.Generic.HashSet[string]'
     Confirm-LocalDirectory $Location
     $expectedRoot=[IO.Path]::GetFullPath($Location)+'\'
@@ -119,12 +144,15 @@ function Test-Runtime([string]$Location,[switch]$RemoveFiles,[string]$List=$inve
             Confirm-LocalDirectory $parent
             $parent=[IO.Path]::GetDirectoryName($parent)
         }
-        $hh=$row.Substring(0,64)
+        $allowed=@($row.Substring(0,64))
+        if(($AllowPrevious -or $RemoveFiles) -and $previousRuntime.ContainsKey($rel)){
+            $allowed+=$previousRuntime[$rel]
+        }
         if($RemoveFiles){
             if(![IO.File]::Exists($f)){continue}
-            if((Get-Digest $f) -ne $hh){$keep=$true;continue}
+            if($allowed -notcontains (Get-Digest $f)){$keep=$true;continue}
             try{[IO.File]::Delete($f)}catch{$keep=$true}
-        }else{Confirm-LocalFile $f @($hh)}
+        }else{Confirm-LocalFile $f $allowed}
     }
     if($RemoveFiles){
         foreach($sub in ($dirs | Sort-Object -Property Length -Descending)){
@@ -148,7 +176,8 @@ try{
     Confirm-LocalFile $backup @('',$origIndex)
     Confirm-LocalFile $manifest @($origManifest,$zhManifest)
     Confirm-LocalFile $manifestCopy @('',$origManifest)
-    Confirm-LocalFile $scriptFile @('',$oldHash,$firstAuto,$newHash)
+    $uiBefore=Get-Digest $scriptFile
+    if((@('',$oldHash)+$autoHashes) -notcontains $uiBefore){throw "汉化脚本已被修改，保留原文件。$scriptFile"}
     Confirm-LocalFile $addition @('',$copyHash)
     $plainIndex=$index
     if((Get-Digest $backup) -eq $origIndex){$plainIndex=$backup}
@@ -165,10 +194,15 @@ try{
             Confirm-LocalFile $manifestCopy @($origManifest)
             Confirm-LocalFile $index @($zhIndex)
             Confirm-LocalFile $backup @($origIndex)
-            Confirm-LocalFile $scriptFile @($newHash)
+            Confirm-LocalFile $scriptFile $autoHashes
             Confirm-LocalFile $addition @($copyHash)
-            Test-Runtime $engine
-            Write-Host '离线自动翻译已安装，界面、两份备份、本地引擎和模型逐项校验通过。'
+            if($uiBefore -eq $newHash){
+                Test-Runtime $engine
+                Write-Host '离线自动翻译已安装，界面、两份备份、本地引擎和模型逐项校验通过。'
+            }else{
+                Test-Runtime $engine -AllowPrevious
+                Write-Host '已校验旧版界面、两份备份、本地引擎和模型。运行「安装汉化」可离线升级。'
+            }
         }elseif((Get-Digest $index) -eq $origIndex){
             Confirm-LocalFile $scriptFile @('')
             Write-Host '当前为原版界面。'
@@ -182,6 +216,13 @@ try{
         }
         exit 0
     }
+    # Validate the entire installed runtime before the first write, including
+    # both previously installed scripts. A partial cleanup after restoring the
+    # original manifest can be retried without deleting unknown files.
+    $hasEngine=[IO.Directory]::Exists($engine)
+    if($hasEngine -and ($Action -eq 'Install' -or (Get-Digest $manifest) -eq $zhManifest)){
+        Test-Runtime $engine -AllowPrevious
+    }
     if($Action -ne 'Restore'){
         $src=Join-Path $PSScriptRoot 'windhawk-zh-cn.js'
         $wanted=$newHash
@@ -190,10 +231,14 @@ try{
         if($Action -eq 'Static'){Write-LocalFile $backup ($utf8.GetBytes($html)) $origIndex @('',$origIndex)}
     }
     if($Action -eq 'Install'){
+        $targets=Get-ScriptTargets $inventory
+        foreach($name in $targets.Keys){
+            Confirm-LocalFile (Join-Path $PSScriptRoot $name) @($targets[$name])
+        }
         $entry=[IO.File]::ReadAllText($original)
         $entry=$entry.Replace('data-content="panel"','data-content="panel" data-zh-mt="1"')
         $entry=$entry.Replace('this._panel.webview.onDidReceiveMessage((e=>this._handleMessage(e)),null,this._disposables)','this._panel.webview.onDidReceiveMessage((e=>{if(e&&e.command==="windhawkLocalTranslate"){try{return require("../wh-local-en-zh-1/mt-bridge.cjs").handle(this._panel.webview,e)}catch{return this._panel.webview.postMessage({type:"reply",command:e.command,messageId:e.messageId,data:{translations:[],unavailable:true}})}}return this._handleMessage(e)}),null,this._disposables)')
-        if(![IO.Directory]::Exists($engine)){
+        if(!$hasEngine){
             $packages=@(Get-SourceFiles)
             $tmp=Join-Path $base ('wh-zh-stage-'+[Guid]::NewGuid().ToString('N'))
             [void][IO.Directory]::CreateDirectory($tmp)
@@ -204,31 +249,30 @@ try{
             }finally{
                 if([IO.Directory]::Exists($tmp)){Test-Runtime $tmp -RemoveFiles}
             }
-        }
-        $worker=Join-Path $engine 'worker.py'
-        $previousWorker=@('1F2BB359CF62F7C8B3E33EF1EDC2C0E147CF4D5CB32076425F27D1FEE172D641','E4D7894769E85016F34A7F29839C81823415F2215FE83E790352D5C12670834E')
-        if($previousWorker -contains (Get-Digest $worker)){
-            $payload=[IO.File]::ReadAllBytes((Join-Path $PSScriptRoot 'worker.py'))
-            $wantedWorker=([IO.File]::ReadAllLines($inventory) | Where-Object { $_.EndsWith(' worker.py') }).Substring(0,64)
-            Write-LocalFile $worker $payload $wantedWorker @($previousWorker)
+        }else{
+            foreach($name in $targets.Keys){
+                $payload=[IO.File]::ReadAllBytes((Join-Path $PSScriptRoot $name))
+                $allowed=@($targets[$name])+$previousRuntime[$name]
+                Write-LocalFile (Join-Path $engine $name) $payload $targets[$name] $allowed
+            }
         }
         Test-Runtime $engine
         Write-LocalFile $backup ($utf8.GetBytes($html)) $origIndex @('',$origIndex)
         Write-LocalFile $manifestCopy ($utf8.GetBytes($pkg)) $origManifest @('',$origManifest)
         Write-LocalFile $addition ($utf8.GetBytes($entry)) $copyHash @('',$copyHash)
-        Write-LocalFile $scriptFile ([IO.File]::ReadAllBytes($src)) $wanted @('',$oldHash,$firstAuto,$newHash)
+        Write-LocalFile $scriptFile ([IO.File]::ReadAllBytes($src)) $wanted @($uiBefore)
         Write-LocalFile $index ($utf8.GetBytes($translated)) $zhIndex @($origIndex,$zhIndex)
         Write-LocalFile $manifest ($utf8.GetBytes($newPkg)) $zhManifest @($origManifest,$zhManifest)
         Write-Host '离线自动翻译已安装。先保存编辑内容，关闭管理窗口并重新打开，确认顶部显示“自动翻译”。'
     }else{
         Write-LocalFile $manifest ($utf8.GetBytes($pkg)) $origManifest @($origManifest,$zhManifest)
         if($Action -eq 'Static'){
-            Write-LocalFile $scriptFile ([IO.File]::ReadAllBytes($src)) $wanted @('',$oldHash,$firstAuto,$newHash)
+            Write-LocalFile $scriptFile ([IO.File]::ReadAllBytes($src)) $wanted @($uiBefore)
             Write-LocalFile $index ($utf8.GetBytes($translated)) $zhIndex @($origIndex,$zhIndex)
             Write-Host '已切回仅人工汉化。'
         }else{
             Write-LocalFile $index ($utf8.GetBytes($html)) $origIndex @($origIndex,$zhIndex)
-            Remove-LocalFile $scriptFile @($oldHash,$firstAuto,$newHash)
+            Remove-LocalFile $scriptFile @($uiBefore)
             Remove-LocalFile $backup @($origIndex)
             Write-Host '原版界面已还原。'
         }

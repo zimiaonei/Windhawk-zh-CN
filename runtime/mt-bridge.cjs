@@ -31,7 +31,7 @@ function close(){fail();memory.clear();}
 function start(){
   if(!fs.existsSync(python) || !fs.existsSync(runner))throw new Error('本地翻译文件不完整');
   const sys=process.env.SystemRoot || 'C:\\Windows';
-  const env={SystemRoot:sys, WINDIR:sys, PATH:path.join(sys,'System32')+';'+sys, TEMP:process.env.TEMP, TMP:process.env.TMP, OMP_NUM_THREADS:'3', OPENBLAS_NUM_THREADS:'1', MKL_NUM_THREADS:'1'};
+  const env={SystemRoot:sys, WINDIR:sys, PATH:path.join(sys,'System32')+';'+sys, TEMP:process.env.TEMP, TMP:process.env.TMP, LOCALAPPDATA:process.env.LOCALAPPDATA, OMP_NUM_THREADS:'3', OPENBLAS_NUM_THREADS:'1', MKL_NUM_THREADS:'1'};
   const p=spawn(python,['-I','-S','-B','-X','utf8','-u',runner],{stdio:['pipe','pipe','ignore'],shell:false,windowsHide:true,cwd:root,env});
   child=p;
   const abort=()=>{if(p===child)fail();};
